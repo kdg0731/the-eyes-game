@@ -64,21 +64,28 @@ function resampler(rate){
 }
 function closeMic(){if(mic){mic.stream.getTracks().forEach(t=>t.stop());mic.src.disconnect();mic.p.disconnect();mic=null}}
 async function openMic(){
- // 아이패드는 화면을 누른 순간에 소리 장치를 켜야 함
- if(!ac||ac.state==="closed")ac=new AudioContext();
- const on=ac.resume();
  const t=mic&&mic.stream.getAudioTracks()[0];
- if(!t||t.readyState!=="live"||t.muted){closeMic();
-  const stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:false,noiseSuppression:true,autoGainControl:true}});
-  const src=ac.createMediaStreamSource(stream),p=ac.createScriptProcessor(4096,1,1),conv=resampler(ac.sampleRate);
-  p.onaudioprocess=e=>{const d=conv(e.inputBuffer.getChannelData(0)),r=round;if(!r||!r.listen||!d.length)return;let s=0;for(const x of d)s+=x*x;
-   const v=Math.sqrt(s/d.length);r.peak=Math.max(r.peak,v);if($("lv"))$("lv").style.width=Math.min(100,v*500)+"%";r.sent++;r.rec.acceptWaveformFloat(d,16000)};
-  src.connect(p);p.connect(ac.destination);mic={stream,src,p};}
- await Promise.race([on,wait(1500)]);await ac.resume();
+ if(t&&t.readyState==="live"&&!t.muted&&ac.state==="running")return;
+ closeMic();
+ try{if(navigator.audioSession)navigator.audioSession.type="play-and-record"}catch(e){}
+ // 아이패드에서는 기본 마이크 설정이 목소리를 가장 크게 잡음
+ const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+ // 소리 장치는 마이크를 켠 다음에 새로 만들어야 아이패드에서 소리가 제대로 들어옴
+ const old=ac;ac=new AudioContext();if(old)old.close().catch(()=>{});
+ const src=ac.createMediaStreamSource(stream),p=ac.createScriptProcessor(4096,1,1),conv=resampler(ac.sampleRate);
+ mic={stream,src,p,frames:0};const me=mic;
+ p.onaudioprocess=e=>{me.frames++;const d=conv(e.inputBuffer.getChannelData(0)),r=round;if(!r||!r.listen||!d.length)return;let s=0;for(const x of d)s+=x*x;
+  const v=Math.sqrt(s/d.length);r.peak=Math.max(r.peak,v);if($("lv"))$("lv").style.width=Math.min(100,v*500)+"%";
+  // 작은 목소리는 키워서 들음
+  r.level=Math.max(v,(r.level||.02)*.97);const g=Math.min(12,Math.max(1,.08/r.level));if(g>1)for(let i=0;i<d.length;i++)d[i]=Math.max(-1,Math.min(1,d[i]*g));
+  r.sent++;r.rec.acceptWaveformFloat(d,16000)};
+ src.connect(p);p.connect(ac.destination);
+ for(let i=0;i<30&&!me.frames;i++){ac.resume().catch(()=>{});await wait(100)}
+ if(!me.frames){closeMic();const e=new Error("audio");e.name="소리 장치가 안 켜짐";throw e}
 }
 async function start(){
  if(busy||!model)return;busy=true;$("load").textContent="마이크를 켜는 중이에요. 허용을 눌러 주세요.";
- try{await openMic()}catch(e){busy=false;if(state==="home")$("load").textContent=e.name==="NotAllowedError"?"마이크가 막혀 있어요. 앱을 껐다 켠 뒤 허용을 누르거나, 아이패드 설정에서 마이크를 허용해 주세요.":e.name==="NotFoundError"?"연결된 마이크가 없어요. 마이크를 확인하고 다시 눌러 주세요.":"마이크를 켜지 못했어요. 다른 프로그램이 마이크를 쓰고 있는지 확인해 주세요. ("+e.name+")";return}
+ try{await openMic()}catch(e){busy=false;if(state==="home")$("load").textContent=e.name==="NotAllowedError"?"마이크가 막혀 있어요. 앱을 껐다 켠 뒤 허용을 누르거나, 아이패드 설정에서 마이크를 허용해 주세요.":e.name==="NotFoundError"?"연결된 마이크가 없어요. 마이크를 확인하고 다시 눌러 주세요.":"마이크를 켜지 못했어요. 시작을 한 번 더 눌러 주세요. ("+e.name+")";return}
  if(state!=="home")return;
  let n=3;view("count",{t1:"준비하세요!",c1:`<div id="time">3</div>`,ph:MIC,t2:"읽는 방법",c2:`<p class="sub">종이에 적힌 세 문장을 처음부터 끝까지 또박또박 읽어 주세요.</p>`});beep(440);
  const r=round={rec:new model.KaldiRecognizer(16000,GRAMMAR),done:"",part:"",sent:0,got:0,peak:0,listen:false,dead:false,fin:null};
@@ -104,7 +111,7 @@ async function finish(r){
  beep(220,.6);
  await new Promise(ok=>{r.fin=ok;r.rec.retrieveFinalResult();setTimeout(ok,6000)});if(r.dead)return;
  const h=heardWords(r.done+" "+r.part),b=judge(h),score=b.c<3?0:Math.round(b.p*100);cur=b.i;
- drop();result(score,b.hit,score?"":r.peak<.005?"마이크에 소리가 거의 안 들어왔어요. 마이크를 확인해 주세요.":"다섯 문장 중 어느 것인지 알아듣지 못했어요. 마이크 가까이에서 크게 읽어 주세요.");
+ const said=h.slice(0,14).join(" ");drop();result(score,b.hit,score?"":r.peak<.005?"마이크에 소리가 거의 안 들어왔어요. 마이크를 확인해 주세요.":"다섯 문장 중 어느 것인지 알아듣지 못했어요. 마이크 가까이에서 크게 읽어 주세요."+(said?`<br>들린 말: ${said}`:""));
 }
 function result(score,hit,warn){
  busy=false;
@@ -129,7 +136,7 @@ document.addEventListener("visibilitychange",()=>{if(!document.hidden)return;clo
 if(!document.documentElement.requestFullscreen||matchMedia("(display-mode: standalone)").matches||navigator.standalone)$("full").hidden=true;
 /* ---- 파일 받기, 음성 인식 켜기 ---- */
 const MODEL_SIZE=41184862;
-const CACHE="the-eyes-v1",PARTS=["model-1.bin","model-2.bin"],SHELL=["./","app.js","engine.js","manifest.json","icon.png"];
+const CACHE="the-eyes-v2",PARTS=["model-1.bin","model-2.bin"],SHELL=["./","app.js","engine.js","manifest.json","icon.png"];
 
 function fail(msg){if(model)return;loadErr=msg;loadMsg()}
 async function store(){try{return await caches.open(CACHE)}catch(e){return null}}
@@ -152,7 +159,7 @@ async function boot(){
  }catch(e){return fail("음성 인식을 켜지 못했어요. 다른 앱을 닫고 다시 열어 주세요. ("+String(e.message||e).slice(0,80)+")")}
  // 와이파이 없이 열 수 있는지 실제로 확인한 뒤에만 완료라고 표시
  try{await navigator.serviceWorker.register("sw.js");await navigator.serviceWorker.ready;navigator.storage?.persist?.();
-  const all=await Promise.all([...SHELL,...PARTS].map(n=>c.match(n)));offline=all.every(Boolean)?"오프라인 준비 완료! 이제 와이파이가 없어도 돼요.":"아직 오프라인 준비가 안 됐어요. 와이파이를 켜고 다시 열어 주세요."}
+  const all=await Promise.all([...SHELL,...PARTS].map(n=>c.match(n)));offline=all.every(Boolean)?"v2 오프라인 준비 완료! 이제 와이파이가 없어도 돼요.":"아직 오프라인 준비가 안 됐어요. 와이파이를 켜고 다시 열어 주세요."}
  catch(e){offline="오프라인 저장이 안 됐어요. 와이파이가 있어야 열려요."}
  if(state==="home")$("f").textContent=offline;
 }
