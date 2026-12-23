@@ -21,17 +21,25 @@ const norm=w=>{w=w.toLowerCase().replace(/[^a-z]/g,"");return SAME[w]||w};
 const split=s=>s.split(/[\s-]+/).filter(Boolean);
 const heardWords=t=>t.replace(/wrist watches/g,"wristwatches").replace(/\[unk\]/g," ").split(/\s+/).map(norm).filter(Boolean);
 const SMALL=new Set(["the","they","by","for"]);
+// 끝소리(-s, -ed)만 다른 건 인정함. sells와 shells처럼 다른 단어로 바꾼 건 인정하지 않음
+const stem=w=>w.length>4?w.replace(/(ed|es|s)$/,""):w;
+const same=(a,h)=>stem(a)===stem(h);
 function grade(target,heard){ // 순서대로 맞은 단어 찾기 (LCS)
  const a=target.map(norm),n=a.length,k=heard.length,d=Array.from({length:n+1},()=>new Uint16Array(k+1));
- for(let i=n-1;i>=0;i--)for(let j=k-1;j>=0;j--)d[i][j]=a[i]===heard[j]?d[i+1][j+1]+1:Math.max(d[i+1][j],d[i][j+1]);
- const hit=Array(n).fill(false);for(let i=0,j=0;i<n&&j<k;)if(a[i]===heard[j]){hit[i]=true;i++;j++}else if(d[i+1][j]>=d[i][j+1])i++;else j++;
+ for(let i=n-1;i>=0;i--)for(let j=k-1;j>=0;j--)d[i][j]=same(a[i],heard[j])?d[i+1][j+1]+1:Math.max(d[i+1][j],d[i][j+1]);
+ const hit=Array(n).fill(false);for(let i=0,j=0;i<n&&j<k;)if(same(a[i],heard[j])&&d[i][j]===d[i+1][j+1]+1){hit[i]=true;i++;j++}else if(d[i+1][j]>=d[i][j+1])i++;else j++;
  // 약하게 발음되는 짧은 단어는 앞뒤가 맞으면 인정
  return hit.map((h,i)=>h||(SMALL.has(a[i])&&(i===0||hit[i-1])&&i<n-1&&hit[i+1]));
 }
 const TARGETS=SETS.map(x=>x.flatMap(split));
 // 다섯 문제를 모두 같은 기준으로 채점해서 가장 많이 맞은 문제를 고름
 function judge(heard){return TARGETS.map((t,i)=>{const hit=grade(t,heard),c=hit.filter(Boolean).length;return{i,hit,c,p:c/t.length}}).reduce((a,b)=>b.p>a.p?b:a)}
-const GRAMMAR=JSON.stringify([...new Set(SETS.flat().flatMap(split).map(w=>w.toLowerCase().replace(/[^a-z']/g,"")).concat("wrist","watches","sheila","lily")),"[unk]"]);
+// 점수도 조금 후하게: 절반 맞으면 약 62점, 70% 맞으면 약 78점, 다 맞으면 100점. 28%보다 적게 맞으면 딴말로 보고 0점
+// 딴말 거르기: 들은 말의 30% 이상이 문장과 맞거나, 문장처럼 이어서 맞은 곳이 6군데 이상이어야 점수를 줌
+const points=(b,heard)=>{const run=b.hit.filter((v,i)=>v&&b.hit[i+1]).length;return b.p<.28||(b.c/heard<.3&&run<6)?0:Math.round(Math.pow(b.p,.7)*100)};
+// 다섯 문제의 문장과 단어를 함께 알려줘서, 한국식 발음도 가장 가까운 단어로 알아듣게 함
+const CLEAN=SETS.flat().map(x=>x.toLowerCase().replace(/-/g," ").replace(/[^a-z' ]/g,""));
+const GRAMMAR=JSON.stringify([...CLEAN,...new Set(CLEAN.join(" ").split(" ").concat("wrist","watches","sheila","lily"))]);
 
 /* ---- 화면 ---- */
 function beep(f,d=.15){try{if(!ac)return;
@@ -110,7 +118,7 @@ async function finish(r){
  await wait(130);if(r.dead)return;r.listen=false; // 15초 안에 녹음된 마지막 소리 조각까지만 받음
  beep(220,.6);
  await new Promise(ok=>{r.fin=ok;r.rec.retrieveFinalResult();setTimeout(ok,6000)});if(r.dead)return;
- const h=heardWords(r.done+" "+r.part),b=judge(h),score=b.c<3?0:Math.round(b.p*100);cur=b.i;
+ const h=heardWords(r.done+" "+r.part),b=judge(h),score=points(b,h.length);cur=b.i;
  const said=h.slice(0,14).join(" ");drop();result(score,b.hit,score?"":r.peak<.005?"마이크에 소리가 거의 안 들어왔어요. 마이크를 확인해 주세요.":"다섯 문장 중 어느 것인지 알아듣지 못했어요. 마이크 가까이에서 크게 읽어 주세요."+(said?`<br>들린 말: ${said}`:""));
 }
 function result(score,hit,warn){
@@ -136,7 +144,7 @@ document.addEventListener("visibilitychange",()=>{if(!document.hidden)return;clo
 if(!document.documentElement.requestFullscreen||matchMedia("(display-mode: standalone)").matches||navigator.standalone)$("full").hidden=true;
 /* ---- 파일 받기, 음성 인식 켜기 ---- */
 const MODEL_SIZE=41184862;
-const CACHE="the-eyes-v2",PARTS=["model-1.bin","model-2.bin"],SHELL=["./","app.js","engine.js","manifest.json","icon.png"];
+const CACHE="the-eyes-v3",PARTS=["model-1.bin","model-2.bin"],SHELL=["./","app.js","engine.js","manifest.json","icon.png"];
 
 function fail(msg){if(model)return;loadErr=msg;loadMsg()}
 async function store(){try{return await caches.open(CACHE)}catch(e){return null}}
@@ -159,7 +167,7 @@ async function boot(){
  }catch(e){return fail("음성 인식을 켜지 못했어요. 다른 앱을 닫고 다시 열어 주세요. ("+String(e.message||e).slice(0,80)+")")}
  // 와이파이 없이 열 수 있는지 실제로 확인한 뒤에만 완료라고 표시
  try{await navigator.serviceWorker.register("sw.js");await navigator.serviceWorker.ready;navigator.storage?.persist?.();
-  const all=await Promise.all([...SHELL,...PARTS].map(n=>c.match(n)));offline=all.every(Boolean)?"v2 오프라인 준비 완료! 이제 와이파이가 없어도 돼요.":"아직 오프라인 준비가 안 됐어요. 와이파이를 켜고 다시 열어 주세요."}
+  const all=await Promise.all([...SHELL,...PARTS].map(n=>c.match(n)));offline=all.every(Boolean)?"v3 오프라인 준비 완료! 이제 와이파이가 없어도 돼요.":"아직 오프라인 준비가 안 됐어요. 와이파이를 켜고 다시 열어 주세요."}
  catch(e){offline="오프라인 저장이 안 됐어요. 와이파이가 있어야 열려요."}
  if(state==="home")$("f").textContent=offline;
 }
